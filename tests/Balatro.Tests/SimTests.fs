@@ -269,6 +269,128 @@ let ``Verdant Leaf debuffs the hand until a joker is sold`` () =
     let after = ok (withJoker.Sell(Api.SellJoker 0))
     Assert.All(after.Hand.Cards, fun c -> Assert.False c.State.Debuff)
 
+let private noJokers: SimJokers.Table =
+    { Money = 4
+      Deck = []
+      DrawPile = 0
+      JokerSlots = 5
+      Jokers = []
+      HandPlays = Map.empty
+      Skips = 0 }
+
+let private owning key (run: Sim.Run) =
+    let info = SimContent.jokers |> List.find (fun j -> j.Key = key)
+    { run with Jokers = [ SimJokers.create (Random 1) noJokers (SimContent.jokerCard info None) ] }
+
+let private midRound boss (first: Sim.Pc -> bool) (change: Sim.Run -> Sim.Run) =
+    let run = Sim.newRun "S1"
+    let lead = run.Deck |> List.find first
+    let deck = lead :: (run.Deck |> List.filter (fun pc -> pc.Id <> lead.Id))
+
+    change
+        { run with
+            Boss = boss
+            Cur = 2
+            Next = 2
+            State = Api.State.SelectingHand
+            HandsLeft = 4
+            DiscardsLeft = 4
+            Hand = List.take 8 deck
+            Pile = List.skip 8 deck }
+
+let private bossScore ante name (change: Sim.Run -> Sim.Run) =
+    let run = change { Sim.newRun "S1" with Ante = ante; Boss = name; Next = 2 }
+    let game = Sim.gameFrom (Some run)
+    (ok (game.Select ())).Blinds.Value.Boss.Score
+
+[<Fact>]
+let ``The Pillar debuffs cards played in earlier blinds but not cards played in its own round`` () =
+    let run = Sim.newRun "S1"
+    let earlier = run.Deck |> List.take 26 |> List.map (fun pc -> pc.Id) |> Set.ofList
+    let pillar = Sim.gameFrom (Some { run with Boss = "The Pillar"; Next = 2; PlayedIds = earlier })
+    let dealt = ok (pillar.Select ())
+    Assert.All(dealt.Hand.Cards, fun c -> Assert.Equal(earlier.Contains c.Id, c.State.Debuff))
+
+    let own = midRound "The Pillar" (fun _ -> true) (fun r -> { r with PlayedIds = Set [ r.Deck.Head.Id ] })
+    let g = ok ((Sim.gameFrom (Some own)).State ())
+    Assert.All(g.Hand.Cards, fun c -> Assert.False c.State.Debuff)
+
+[<Fact>]
+let ``Chicot makes The Wall and Violet Vessel twice the base blind`` () =
+    let chicot = owning "j_chicot"
+    let base' ante = int (Blinds.blindAmount Domain.Stake.White ante)
+    Assert.Equal(base' 4 * 2, bossScore 4 "The Wall" chicot)
+    Assert.Equal(base' 8 * 2, bossScore 8 "Violet Vessel" chicot)
+    Assert.Equal(base' 4 * 4, bossScore 4 "The Wall" id)
+    Assert.Equal(base' 8 * 6, bossScore 8 "Violet Vessel" id)
+
+[<Fact>]
+let ``selling Luchador in a boss round lifts the boss, selling it elsewhere changes only money`` () =
+    let sold name ante =
+        let game = Sim.gameFrom (Some(owning "j_luchador" { Sim.newRun "S1" with Ante = ante; Boss = name; Next = 2 }))
+        let before = ok (game.Select ())
+        before, ok (game.Sell(Api.SellJoker 0))
+
+    let base' ante = int (Blinds.blindAmount Domain.Stake.White ante)
+
+    let needle, afterNeedle = sold "The Needle" 1
+    Assert.Equal(1, needle.Round.HandsLeft)
+    Assert.Equal(4, afterNeedle.Round.HandsLeft)
+
+    let water, afterWater = sold "The Water" 2
+    Assert.Equal(0, water.Round.DiscardsLeft)
+    Assert.Equal(4, afterWater.Round.DiscardsLeft)
+
+    let manacle, afterManacle = sold "The Manacle" 2
+    Assert.Equal(7, manacle.Hand.Limit)
+    Assert.Equal(8, afterManacle.Hand.Limit)
+    Assert.Equal(8, afterManacle.Hand.Cards.Length)
+
+    let club, afterClub = sold "The Club" 1
+    Assert.NotEmpty(club.Hand.Cards |> List.filter (fun c -> c.State.Debuff))
+    Assert.All(afterClub.Hand.Cards, fun c -> Assert.False c.State.Debuff)
+
+    let wall, afterWall = sold "The Wall" 4
+    Assert.Equal(base' 4 * 4, wall.Blinds.Value.Boss.Score)
+    Assert.Equal(base' 4 * 2, afterWall.Blinds.Value.Boss.Score)
+
+    let scored name ante (sell: bool) (change: Sim.Run -> Sim.Run) =
+        let game = Sim.gameFrom (Some(owning "j_luchador" (change { Sim.newRun "S1" with Ante = ante; Boss = name; Next = 2 })))
+        ok (game.Select ()) |> ignore
+        if sell then ok (game.Sell(Api.SellJoker 0)) |> ignore
+        (ok (game.Play [ 0 ])).Round.Chips
+
+    Assert.Equal(0, scored "The Psychic" 1 false id)
+    Assert.True(scored "The Psychic" 1 true id > 0)
+
+    let level2 (r: Sim.Run) = { r with Levels = Map.add Domain.HighCard 2 r.Levels }
+    Assert.Equal(scored "The Water" 2 false level2, scored "The Arm" 2 true level2)
+
+    let small = Sim.gameFrom (Some(owning "j_luchador" { Sim.newRun "S1" with Boss = "The Needle"; Next = 0 }))
+    let before = ok (small.Select ())
+    let after = ok (small.Sell(Api.SellJoker 0))
+    Assert.Equal(4, before.Round.HandsLeft)
+    Assert.Equal(before.Round.HandsLeft, after.Round.HandsLeft)
+    Assert.Equal(before.Hand, after.Hand)
+    Assert.Equal(before.Blinds.Value.Boss.Score, after.Blinds.Value.Boss.Score)
+    Assert.Empty after.Jokers.Cards
+
+[<Fact>]
+let ``Matador pays 8 when the boss triggers and nothing when it does not`` () =
+    let gain boss (first: Sim.Pc -> bool) (change: Sim.Run -> Sim.Run) =
+        let run = midRound boss first (change >> owning "j_matador")
+        (ok ((Sim.gameFrom (Some run)).Play [ 0 ])).Money - run.Money
+
+    let any _ = true
+    let level2 (r: Sim.Run) = { r with Levels = Map.add Domain.HighCard 2 r.Levels }
+    let suit s (pc: Sim.Pc) = pc.Card.Suit = s
+
+    Assert.Equal(8, gain "The Arm" any level2)
+    Assert.Equal(8, gain "The Psychic" any id)
+    Assert.Equal(0, gain "The Hook" any id)
+    Assert.Equal(8, gain "The Club" (suit Domain.Clubs) id)
+    Assert.Equal(0, gain "The Club" (suit Domain.Spades) id)
+
 let private wholeRun seed dir =
     let watch = Stopwatch.StartNew()
     let result = Runner.runOne None (Sim.create ()) Api.Deck.Red Api.Stake.White seed dir

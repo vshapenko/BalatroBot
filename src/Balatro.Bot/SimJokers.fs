@@ -16,6 +16,7 @@ type Table =
 type Event =
     | BlindSelected of boss: bool
     | HandPlayed of hand: HandType * played: Card list * scoring: Card list * held: Card list
+    | BossTriggered
     | Discarded of Card list
     | RoundWon of boss: bool * discardsLeft: int
     | Rerolled
@@ -201,6 +202,7 @@ let step (rng: System.Random) (table: Table) (event: Event) (state: State) : Sta
     | "j_ice_cream", HandPlayed _ -> if state.Value <= 5.0 then None, 0 else add (-5.0)
     | "j_matador", HandPlayed(_, _, scoring, _) ->
         pay state (if scoring |> List.exists (fun c -> c.Debuffed) then 8 else 0)
+    | "j_matador", BossTriggered -> pay state 8
     | "j_todo_list", HandPlayed(hand, _, _, _) -> pay state (if Some hand = state.Hand then 4 else 0)
     | "j_business", HandPlayed(_, _, scoring, _) ->
         pay state (2 * countOf (fun c -> isFace table c && chance 2) scoring)

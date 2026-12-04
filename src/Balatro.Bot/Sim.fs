@@ -57,6 +57,8 @@ type internal Run =
       PackKey: string
       PackLeft: int
       PlayedIds: Set<int>
+      PillarIds: Set<int>
+      BossDisabled: bool
       LeafLifted: bool
       GrosMichelExtinct: bool }
 
@@ -266,9 +268,9 @@ let private selecting (run: Run) = run.State = Api.State.SelectingHand
 
 let private bossOf (run: Run) = if run.Cur = 2 then Some run.Boss else None
 
-// Chicot disables the boss; only a blind being played has an active effect
+// Chicot or a sold Luchador disables the boss; only a blind being played has an active effect
 let private activeBoss (run: Run) : string option =
-    if selecting run && not (hasJoker "j_chicot" run) then
+    if selecting run && not (hasJoker "j_chicot" run) && not run.BossDisabled then
         bossOf run
     else
         None
@@ -287,7 +289,7 @@ let private debuffed (run: Run) (pc: Pc) =
     | Some "The Plant" ->
         hasJoker "j_pareidolia" run
         || (not (isStone c) && (c.Rank = Jack || c.Rank = Queen || c.Rank = King))
-    | Some "The Pillar" -> run.PlayedIds.Contains pc.Id
+    | Some "The Pillar" -> run.PillarIds.Contains pc.Id
     | Some "Verdant Leaf" -> not run.LeafLifted
     | _ -> false
 
@@ -298,7 +300,10 @@ let private targetOf (run: Run) (index: int) : int =
     match index with
     | 0 -> int (Blinds.blindRequirement Stake.White run.Ante Blinds.Small)
     | 1 -> int (Blinds.blindRequirement Stake.White run.Ante Blinds.Big)
-    | _ -> int (Blinds.blindAmount Stake.White run.Ante * (bossInfo run.Boss).Multiplier)
+    | _ ->
+        let multiplier = (bossInfo run.Boss).Multiplier
+        let disabled = hasJoker "j_chicot" run || (run.BossDisabled && selecting run)
+        int (Blinds.blindAmount Stake.White run.Ante * (if disabled then min 2.0 multiplier else multiplier))
 
 let private rewardOf (run: Run) (index: int) =
     match index with
@@ -640,6 +645,17 @@ let private winRound (run: Run) : Run =
 let private playHand (idx: int list) (run: Run) : Run =
     let g = view run
     let activeName = activeBoss run
+
+    // a disabled boss must look finished to the scorer, which reads the blind status
+    let g =
+        if run.BossDisabled then
+            { g with
+                Blinds =
+                    g.Blinds
+                    |> Option.map (fun b -> { b with Boss = { b.Boss with Status = Api.BlindStatus.Defeated } }) }
+        else
+            g
+
     let hook = activeName = Some "The Hook"
     let playedPcs = idx |> List.map (fun i -> run.Hand[i])
 
@@ -715,6 +731,19 @@ let private playHand (idx: int list) (run: Run) : Run =
             run2
         else
             fire (SimJokers.HandPlayed(hand, played, breakdown.ScoringCards, held)) run2
+
+    // a debuffed scoring card already pays Matador through HandPlayed
+    let bossTriggered =
+        blocked
+        || (activeName = Some "The Ox" && hand = run.MostPlayed)
+        || (activeName = Some "The Arm" && run.Levels[hand] > 1)
+        || activeName = Some "The Flint"
+
+    let run3 =
+        if bossTriggered && (blocked || not (breakdown.ScoringCards |> List.exists (fun c -> c.Debuffed))) then
+            fire SimJokers.BossTriggered run3
+        else
+            run3
 
     let stripped =
         { run3 with
@@ -793,6 +822,8 @@ let private select (run: Run) : Result<Run, string> =
                 PlayedRound = zeroHands
                 Rerolls = 0
                 LeafLifted = false
+                PillarIds = run.PlayedIds
+                BossDisabled = false
                 Hand = [] }
 
         let started = { started with Pile = shuffle started.Rng started.Deck }
@@ -1005,6 +1036,17 @@ let private reroll (run: Run) : Result<Run, string> =
         return paid |> fire SimJokers.Rerolled |> restock
     }
 
+let private disable (run: Run) : Run =
+    let run1 =
+        match run.Boss with
+        | "The Needle" -> { run with HandsLeft = run.HandsLeft + baseHands - 1 }
+        | "The Water" -> { run with DiscardsLeft = run.DiscardsLeft + baseDiscards }
+        | "The Manacle" -> draw 1 { run with HandSize = run.HandSize + 1 }
+        | _ -> run
+
+    let run2 = { run1 with BossDisabled = true }
+    if run2.Chips >= targetOf run2 run2.Cur then winRound run2 else run2
+
 let private sellJoker (i: int) (run: Run) : Result<Run, string> =
     check {
         do! require (selecting run || run.State = Api.State.Shop || run.State = Api.State.BlindSelect) "Cannot sell now"
@@ -1015,11 +1057,13 @@ let private sellJoker (i: int) (run: Run) : Result<Run, string> =
         let survivors, dollars = broadcastOn run.Rng table rest (SimJokers.Sold sold.Card.Key)
         let price = (SimJokers.card table sold).Cost.Sell
 
-        return
+        let sale =
             { run with
                 Jokers = survivors
                 Money = run.Money + price + dollars
                 LeafLifted = run.LeafLifted || (selecting run && bossOf run = Some "Verdant Leaf") }
+
+        return if sold.Card.Key = "j_luchador" && (activeBoss run).IsSome then disable sale else sale
     }
 
 let private sellConsumable (i: int) (run: Run) : Result<Run, string> =
@@ -1168,6 +1212,8 @@ let internal newRun (seed: string) : Run =
       PackKey = ""
       PackLeft = 0
       PlayedIds = Set.empty
+      PillarIds = Set.empty
+      BossDisabled = false
       LeafLifted = false
       GrosMichelExtinct = false }
 
