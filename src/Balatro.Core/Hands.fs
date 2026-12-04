@@ -1,5 +1,6 @@
 module Balatro.Core.Hands
 
+open System.Numerics
 open Balatro.Core.Domain
 
 type HandRules =
@@ -22,20 +23,6 @@ let private isStone (card: Card) =
     | Some Enhancement.Stone -> true
     | _ -> false
 
-let private isRed suit = suit = Hearts || suit = Diamonds
-
-// A Wild card matches every suit unless debuffed; a Stone card matches none.
-let private matchesSuit rules suit (card: Card) =
-    let isWild =
-        match card.Enhancement with
-        | Some Enhancement.Wild -> true
-        | _ -> false
-
-    not (isStone card)
-    && ((isWild && not card.Debuffed)
-        || (rules.Smeared && isRed card.Suit = isRed suit)
-        || card.Suit = suit)
-
 let private suitOrder suit =
     match suit with
     | Diamonds -> 1
@@ -43,152 +30,219 @@ let private suitOrder suit =
     | Hearts -> 3
     | Spades -> 4
 
-// Rank order, then suit order; the suit order is below 8
-let private highCardKey (_, card: Card) = Rank.id card.Rank * 8 + suitOrder card.Suit
+// The suits a card counts for, as bits: Spades 1, Hearts 2, Clubs 4, Diamonds 8.
+// A Wild card matches every suit unless debuffed; a Stone card matches none.
+let private suitsOf rules (card: Card) =
+    match card.Enhancement with
+    | Some Enhancement.Stone -> 0
+    | Some Enhancement.Wild when not card.Debuffed -> 15
+    | _ ->
+        match card.Suit with
+        | Hearts
+        | Diamonds when rules.Smeared -> 10
+        | Spades
+        | Clubs when rules.Smeared -> 5
+        | Spades -> 1
+        | Hearts -> 2
+        | Clubs -> 4
+        | Diamonds -> 8
 
-let private suits = [ Spades; Hearts; Clubs; Diamonds ]
+// Hand types in the order they are tried, best first; bit i of a type mask is handTypes[i]
+let private handTypes =
+    [| FlushFive
+       FlushHouse
+       FiveOfAKind
+       StraightFlush
+       FourOfAKind
+       FullHouse
+       Flush
+       Straight
+       ThreeOfAKind
+       TwoPair
+       Pair
+       HighCard |]
 
-let private flushCards rules (indexed: (int * Card) list) =
-    let need = if rules.FourFingers then 4 else 5
+// The rank bits (bit = rank id) of the straight, or 0.
+// Ace counts at both ends; with Shortcut a single missing rank may be skipped
+let private straightRanks rules need (present: int) =
+    let mutable id = 1
+    let mutable length = 0
+    let mutable skipped = false
+    let mutable found = false
+    let mutable taken = 0
+    let mutable finished = false
 
-    if indexed.Length > 5 || indexed.Length < need then
-        None
-    else
-        let matching suit =
-            indexed |> List.filter (fun (_, card) -> matchesSuit rules suit card)
+    while not finished && id <= 14 do
+        let bit = 1 <<< (if id = 1 then 14 else id)
 
-        suits
-        |> List.tryFind (fun suit ->
-            (indexed |> List.sumBy (fun (_, card) -> if matchesSuit rules suit card then 1 else 0)) >= need)
-        |> Option.map matching
-
-let private straightCards rules (indexed: (int * Card) list) =
-    let need = if rules.FourFingers then 4 else 5
-
-    if indexed.Length > 5 || indexed.Length < need then
-        None
-    else
-        let byRank = Array.create 15 []
-
-        for (_, card) as entry in List.rev indexed do
-            if not (isStone card) then
-                let id = Rank.id card.Rank
-                byRank[id] <- entry :: byRank[id]
-
-        // Ace counts at both ends; with Shortcut a single missing rank may be skipped
-        let rec walk id length skipped found taken =
-            if id > 14 then
-                found, taken
+        if (present &&& bit) = 0 then
+            if rules.Shortcut && not skipped && id <> 14 then
+                skipped <- true
+            elif found then
+                finished <- true
             else
-                match byRank[if id = 1 then 14 else id] with
-                | [] when rules.Shortcut && not skipped && id <> 14 -> walk (id + 1) length true found taken
-                | [] when found -> found, taken
-                | [] -> walk (id + 1) 0 false false []
-                | cards ->
-                    let length = length + 1
-                    walk (id + 1) length false (found || length >= need) (taken @ cards)
+                length <- 0
+                skipped <- false
+                taken <- 0
+        else
+            length <- length + 1
+            skipped <- false
+            found <- found || length >= need
+            taken <- taken ||| bit
 
-        match walk 1 0 false false [] with
-        | true, taken -> Some taken
-        | false, _ -> None
+        id <- id + 1
 
-// Every hand type the cards contain, best first, each with the cards that score for it
+    if found then taken else 0
+
+// What a hand contains: the hand types, the best one, and which cards score for it:
+// every non-Stone card of a rank in Ranks, every card matching Suit, the card at Only
+[<Struct>]
+type private Found =
+    { Best: HandType
+      Types: int
+      Ranks: int
+      Suit: int
+      Only: int }
+
+let private highest (mask: int) = 1 <<< BitOperations.Log2(uint32 mask)
+
 let private evaluate rules (cards: Card list) =
-    let indexed = List.indexed cards
-    let ranked = indexed |> List.filter (fun (_, card) -> not (isStone card))
+    let need = if rules.FourFingers then 4 else 5
+    let mutable n = 0
+    let mutable seen1 = 0
+    let mutable seen2 = 0
+    let mutable seen3 = 0
+    let mutable seen4 = 0
+    let mutable seen5 = 0
+    let mutable seen6 = 0
+    let mutable suitCounts = 0
+    let mutable best = -1
+    let mutable bestKey = -1
 
-    let counts = Array.zeroCreate 15
-    let groups = Array.create 15 []
+    for card in cards do
+        let matched = suitsOf rules card
 
-    for (_, card) as entry in List.rev ranked do
-        let id = Rank.id card.Rank
-        counts[id] <- counts[id] + 1
-        groups[id] <- entry :: groups[id]
+        suitCounts <-
+            suitCounts
+            + ((matched &&& 1) ||| ((matched &&& 2) <<< 3) ||| ((matched &&& 4) <<< 6) ||| ((matched &&& 8) <<< 9))
 
-    let groupsOf size =
-        [ for id in 14..-1..2 do
-              if counts[id] = size then
-                  yield groups[id] ]
+        if not (isStone card) then
+            let id = Rank.id card.Rank
+            let bit = 1 <<< id
+            seen6 <- seen6 ||| (seen5 &&& bit)
+            seen5 <- seen5 ||| (seen4 &&& bit)
+            seen4 <- seen4 ||| (seen3 &&& bit)
+            seen3 <- seen3 ||| (seen2 &&& bit)
+            seen2 <- seen2 ||| (seen1 &&& bit)
+            seen1 <- seen1 ||| bit
+            // Stone cards always rank below every other card; the first of equal cards wins
+            let key = id * 8 + suitOrder card.Suit
 
-    let five = groupsOf 5
-    let four = groupsOf 4
-    let three = groupsOf 3
-    let two = groupsOf 2
-    let flush = flushCards rules indexed
-    let straight = straightCards rules indexed
+            if key > bestKey then
+                best <- n
+                bestKey <- key
 
-    [ if not five.IsEmpty && flush.IsSome then
-          yield FlushFive, five.Head
-      if not three.IsEmpty && not two.IsEmpty && flush.IsSome then
-          yield FlushHouse, three.Head @ two.Head
-      if not five.IsEmpty then
-          yield FiveOfAKind, five.Head
-      match flush, straight with
-      | Some f, Some s -> yield StraightFlush, f @ (s |> List.filter (fun x -> not (List.contains x f)))
-      | _ -> ()
-      if not four.IsEmpty then
-          yield FourOfAKind, four.Head
-      if not three.IsEmpty && not two.IsEmpty then
-          yield FullHouse, three.Head @ two.Head
-      match flush with
-      | Some f -> yield Flush, f
-      | None -> ()
-      match straight with
-      | Some s -> yield Straight, s
-      | None -> ()
-      if not three.IsEmpty then
-          yield ThreeOfAKind, three.Head
-      if two.Length = 2 then
-          yield TwoPair, two.Head @ two.Tail.Head
-      elif three.Length = 1 && two.Length = 1 then
-          yield TwoPair, two.Head @ three.Head
-      if not two.IsEmpty then
-          yield Pair, two.Head
-      if not cards.IsEmpty then
-          // Stone cards always rank below every other card
-          yield
-              HighCard,
-              match ranked with
-              | [] -> []
-              | first :: rest ->
-                  [ rest |> List.fold (fun best c -> if highCardKey c > highCardKey best then c else best) first ] ]
+        n <- n + 1
 
-let private classifyFound (cards: Card list) (found: (HandType * (int * Card) list) list) =
-    let handType, scoring =
-        match found with
-        | best :: _ -> best
-        | [] -> HighCard, []
+    let five = seen5 &&& ~~~seen6
+    let four = seen4 &&& ~~~seen5
+    let three = seen3 &&& ~~~seen4
+    let two = seen2 &&& ~~~seen3
+    let pairs = BitOperations.PopCount(uint32 two)
+    let triples = BitOperations.PopCount(uint32 three)
+    let sized = n <= 5 && n >= need
 
-    let stones = List.indexed cards |> List.filter (fun (_, card) -> isStone card)
+    let flushSuit =
+        if not sized then 0
+        elif ((suitCounts >>> 0) &&& 15) >= need then 1
+        elif ((suitCounts >>> 4) &&& 15) >= need then 2
+        elif ((suitCounts >>> 8) &&& 15) >= need then 4
+        elif ((suitCounts >>> 12) &&& 15) >= need then 8
+        else 0
 
-    let scoringCards =
-        scoring @ stones
-        |> List.distinctBy fst
-        |> List.sortBy fst
-        |> List.map snd
+    let straight = if sized then straightRanks rules need seen1 else 0
+    let flush = flushSuit <> 0
+    let flag condition shift = if condition then 1 <<< shift else 0
 
-    handType, scoringCards
+    let types =
+        flag (five <> 0 && flush) 0
+        ||| flag (three <> 0 && two <> 0 && flush) 1
+        ||| flag (five <> 0) 2
+        ||| flag (flush && straight <> 0) 3
+        ||| flag (four <> 0) 4
+        ||| flag (three <> 0 && two <> 0) 5
+        ||| flag flush 6
+        ||| flag (straight <> 0) 7
+        ||| flag (three <> 0) 8
+        ||| flag (pairs = 2 || (triples = 1 && pairs = 1)) 9
+        ||| flag (two <> 0) 10
+        ||| flag (n > 0) 11
 
-let private containedIn (found: (HandType * (int * Card) list) list) : Set<HandType> =
+    let bestType = if types = 0 then HighCard else handTypes[BitOperations.TrailingZeroCount types]
+
+    let found ranks suit only =
+        { Best = bestType
+          Types = types
+          Ranks = ranks
+          Suit = suit
+          Only = only }
+
+    match bestType with
+    | FlushFive
+    | FiveOfAKind -> found (highest five) 0 -1
+    | FlushHouse
+    | FullHouse -> found (highest three ||| highest two) 0 -1
+    | StraightFlush -> found straight flushSuit -1
+    | FourOfAKind -> found (highest four) 0 -1
+    | Flush -> found 0 flushSuit -1
+    | Straight -> found straight 0 -1
+    | ThreeOfAKind -> found (highest three) 0 -1
+    // three of a kind with a pair would be a Full House
+    | TwoPair -> found two 0 -1
+    | Pair -> found (highest two) 0 -1
+    | HighCard -> found 0 0 best
+
+let inline private scores rules (found: Found) index (card: Card) =
+    isStone card
+    || (found.Ranks &&& (1 <<< Rank.id card.Rank)) <> 0
+    || (suitsOf rules card &&& found.Suit) <> 0
+    || index = found.Only
+
+let private scoringCards rules (cards: Card list) (found: Found) =
+    let mutable picked = []
+    let mutable index = 0
+
+    for card in cards do
+        if scores rules found index card then
+            picked <- card :: picked
+
+        index <- index + 1
+
+    List.rev picked
+
+let private containedSets =
     let lower upper below types =
         if Set.contains upper types then Set.add below types else types
 
-    found
-    |> List.map fst
-    |> Set.ofList
-    |> lower FiveOfAKind FourOfAKind
-    |> lower FourOfAKind ThreeOfAKind
-    |> lower ThreeOfAKind Pair
+    Array.init 4096 (fun mask ->
+        [ for i in 0..11 do
+              if ((mask >>> i) &&& 1) = 1 then
+                  yield handTypes[i] ]
+        |> Set.ofList
+        |> lower FiveOfAKind FourOfAKind
+        |> lower FourOfAKind ThreeOfAKind
+        |> lower ThreeOfAKind Pair)
 
 let classifyWith (rules: HandRules) (cards: Card list) : HandType * Card list =
-    classifyFound cards (evaluate rules cards)
+    let found = evaluate rules cards
+    found.Best, scoringCards rules cards found
 
 let classify (cards: Card list) : HandType * Card list = classifyWith HandRules.none cards
 
-let contained (rules: HandRules) (cards: Card list) : Set<HandType> = containedIn (evaluate rules cards)
+let contained (rules: HandRules) (cards: Card list) : Set<HandType> =
+    containedSets[(evaluate rules cards).Types]
 
 // classifyWith and contained from one evaluation
 let classifyContained (rules: HandRules) (cards: Card list) : HandType * Card list * Set<HandType> =
     let found = evaluate rules cards
-    let handType, scoringCards = classifyFound cards found
-    handType, scoringCards, containedIn found
+    found.Best, scoringCards rules cards found, containedSets[found.Types]
