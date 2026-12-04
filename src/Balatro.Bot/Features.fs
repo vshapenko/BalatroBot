@@ -71,6 +71,20 @@ let ofState (g: Api.GameState) : float list =
         g.Consumables.Cards.Length
         (Policy.shopBuild g)
 
+// The next blind is the first one still to be played this ante; a state without one throws
+let ofShop (g: Api.GameState) (build: Shop.Build) (money: int) : float list =
+    let blinds = g.Blinds.Value
+    let all = [ blinds.Small; blinds.Big; blinds.Boss ]
+    let blind = all |> List.findIndex (fun b -> b.Status = Api.BlindStatus.Select || b.Status = Api.BlindStatus.Upcoming)
+
+    ofBuild
+        g.AnteNum
+        blind
+        money
+        (float blinds.Small.Score, float blinds.Big.Score, float blinds.Boss.Score)
+        g.Consumables.Cards.Length
+        build
+
 let exportRuns (runs: string) (out: string) : int * int * int =
     let kindOf (e: JsonElement) = e.GetProperty("kind").GetString()
     let number (v: float) = v.ToString(CultureInfo.InvariantCulture)

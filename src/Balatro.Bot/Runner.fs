@@ -165,6 +165,7 @@ let runOne
                         ()
 
                 let action, decision = Policy.decideWith net seq g
+                let decision = if g.State = Api.State.Shop then Intuition.annotate g action decision else decision
                 emit (Decision.toJson decision) (Decision.toText decision)
 
                 let next apiCall =
