@@ -3,9 +3,24 @@ module Balatro.Bot.Intuition
 open System.Threading
 open Balatro.Bot.Decision
 
-let mutable private model: WinChance.Model option = None
+type private Estimator =
+    { Chance: float list -> float
+      Contributions: float list -> (string * float) list }
 
-let useModel (m: WinChance.Model option) = model <- m
+let mutable private model: Estimator option = None
+
+let useModel (m: WinChance.Model option) =
+    model <-
+        m
+        |> Option.map (fun m ->
+            { Chance = WinChance.chance m
+              Contributions = WinChance.contributions m })
+
+let useHunch () =
+    model <-
+        Some
+            { Chance = Hunch.chance
+              Contributions = Hunch.contributions }
 
 // compared shop decisions, those where the intuition's pick equals the bot's choice
 let private counts = [| 0; 0 |]
@@ -37,7 +52,7 @@ let annotate (g: Api.GameState) (action: Policy.Action) (d: Decision) : Decision
         try
             let build = Policy.shopBuild g
             let keep = Features.ofShop g build g.Money
-            let now = WinChance.chance m keep
+            let now = m.Chance keep
 
             let bought =
                 g.Shop.Cards
@@ -60,10 +75,10 @@ let annotate (g: Api.GameState) (action: Policy.Action) (d: Decision) : Decision
             | None -> { d with Rule = sprintf "%s; intuition: win chance %s now" d.Rule (percent now) }
             | Some key ->
                 let _, _, chosen = options |> List.find (fun (k, _, _) -> k = key)
-                let pickKey, pickText, pick = options |> List.maxBy (fun (_, _, f) -> WinChance.chance m f)
+                let pickKey, pickText, pick = options |> List.maxBy (fun (_, _, f) -> m.Chance f)
 
                 let drivers =
-                    WinChance.contributions m chosen
+                    m.Contributions chosen
                     |> List.truncate 2
                     |> List.map (fun (name, term) -> sprintf "%s %+.2f" name term)
                     |> String.concat ", "
@@ -73,9 +88,9 @@ let annotate (g: Api.GameState) (action: Policy.Action) (d: Decision) : Decision
                         "%s; intuition: win chance %s now, %s after this; it would %s (%s); mainly %s"
                         d.Rule
                         (percent now)
-                        (percent (WinChance.chance m chosen))
+                        (percent (m.Chance chosen))
                         pickText
-                        (percent (WinChance.chance m pick))
+                        (percent (m.Chance pick))
                         drivers
 
                 Interlocked.Increment(&counts[0]) |> ignore

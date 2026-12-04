@@ -7,9 +7,9 @@ let private usage =
     String.Join(
         "\n",
         [ "usage:"
-          "  run --deck <DECK> --stake <STAKE> --seed <SEED> [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--url <URL>]"
-          "  batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--url <URL>]"
-          "  sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>]"
+          "  run --deck <DECK> --stake <STAKE> --seed <SEED> [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--hunch] [--url <URL>]"
+          "  batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--hunch] [--url <URL>]"
+          "  sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--hunch]"
           "  export --runs <DIR> --out <CSV>"
           "  train --csv <CSV> --out <JSON>"
           "  oracle [--deck <DECK>] [--stake <STAKE>] [--keys k1,k2,...] [--url <URL>]" ]
@@ -29,10 +29,11 @@ let private intuitionLine () =
     let share = if compared = 0 then 0.0 else 100.0 * float agreed / float compared
     sprintf "intuition: agreed with the bot on %d of %d compared shop decisions (%.0f%%)" agreed compared share
 
-let private winModel (o: Map<string, string>) =
+let private winModel (hunch: bool) (o: Map<string, string>) =
     let model = Map.tryFind "--win-model" o |> Option.map WinChance.load
     Intuition.useModel model
-    model
+    if hunch then Intuition.useHunch ()
+    model.IsSome || hunch
 
 let private options (args: string list) =
     let rec go acc rest =
@@ -93,6 +94,9 @@ let private train (rest: string list) =
         2
 
 let private batch (rest: string list) =
+    let flags, rest = rest |> List.partition (fun a -> a = "--hunch")
+    let hunch = not flags.IsEmpty
+
     let parsed =
         options rest
         |> Option.bind (fun o ->
@@ -111,18 +115,20 @@ let private batch (rest: string list) =
         let net = Map.tryFind "--net" o |> Option.map PlayNet.load
         let shopNet = Map.tryFind "--shop-net" o |> Option.map PlayNet.load
         Shop.useNetwork shopNet
-        let intuition = winModel o
+        let intuition = winModel hunch o
         Batch.run net (Game.live (Api.create url)) deck stake seeds "runs" |> Batch.summary stakeName |> printfn "%s"
         if shopNet.IsSome then printfn "%s" (shopLine ())
-        if intuition.IsSome then printfn "%s" (intuitionLine ())
+        if intuition then printfn "%s" (intuitionLine ())
         0
     | None ->
-        eprintfn "usage: batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--url <URL>]"
+        eprintfn "usage: batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--hunch] [--url <URL>]"
         2
 
 let private sim (rest: string list) =
     let flags, rest = rest |> List.partition (fun a -> a = "--fast")
     let fast = not flags.IsEmpty
+    let hunchFlags, rest = rest |> List.partition (fun a -> a = "--hunch")
+    let hunch = not hunchFlags.IsEmpty
 
     let parsed =
         options rest
@@ -146,7 +152,7 @@ let private sim (rest: string list) =
         let net = Map.tryFind "--net" o |> Option.map PlayNet.load
         let shopNet = Map.tryFind "--shop-net" o |> Option.map PlayNet.load
         Shop.useNetwork shopNet
-        let intuition = winModel o
+        let intuition = winModel hunch o
         if fast then Policy.shopSamples <- (4, 8)
         let watch = Diagnostics.Stopwatch.StartNew()
 
@@ -157,10 +163,10 @@ let private sim (rest: string list) =
         let seconds = watch.Elapsed.TotalSeconds
         printfn "wall time %.0f s, %.1f runs per hour" seconds (float rows.Length * 3600.0 / seconds)
         if shopNet.IsSome then printfn "%s" (shopLine ())
-        if intuition.IsSome then printfn "%s" (intuitionLine ())
+        if intuition then printfn "%s" (intuitionLine ())
         0
     | None ->
-        eprintfn "usage: sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>]"
+        eprintfn "usage: sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>] [--win-model <PATH>] [--hunch]"
         2
 
 [<EntryPoint>]
@@ -173,10 +179,12 @@ let main argv =
     | "sim" :: rest -> sim rest
     | _ ->
 
+    let hunch = Array.contains "--hunch" argv
+
     let parsed =
         match List.ofArray argv with
         | "run" :: rest ->
-            options rest
+            options (rest |> List.filter ((<>) "--hunch"))
             |> Option.bind (fun o ->
                 match Map.tryFind "--deck" o, Map.tryFind "--stake" o, Map.tryFind "--seed" o with
                 | Some d, Some s, Some seed ->
@@ -203,6 +211,7 @@ let main argv =
     | Some(deck, stake, stakeName, seed, url, net, shopNet, winModel) ->
         Shop.useNetwork shopNet
         Intuition.useModel winModel
+        if hunch then Intuition.useHunch ()
 
         match Runner.runOne net (Game.live (Api.create url)) deck stake seed (sprintf "runs/%s-%s" stakeName seed) with
         | Ok r ->
@@ -216,7 +225,7 @@ let main argv =
                 r.Plays
 
             if shopNet.IsSome then printfn "%s" (shopLine ())
-            if winModel.IsSome then printfn "%s" (intuitionLine ())
+            if winModel.IsSome || hunch then printfn "%s" (intuitionLine ())
             0
         | Error e ->
             eprintfn "API error: %A" e

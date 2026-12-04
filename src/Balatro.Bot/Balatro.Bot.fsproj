@@ -22,6 +22,7 @@
     <Compile Include="Sim.fs" />
     <Compile Include="Features.fs" />
     <Compile Include="WinChance.fs" />
+    <Compile Include="Hunch.fs" />
     <Compile Include="Intuition.fs" />
     <Compile Include="Runner.fs" />
     <Compile Include="Batch.fs" />

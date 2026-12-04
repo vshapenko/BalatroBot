@@ -35,6 +35,7 @@
     <Compile Include="FeaturesTests.fs" />
     <Compile Include="WinChanceTests.fs" />
     <Compile Include="IntuitionTests.fs" />
+    <Compile Include="HunchTests.fs" />
     <Content Include="../../fixtures/**" Link="fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../nn/playnet.json" Link="nn/playnet.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
