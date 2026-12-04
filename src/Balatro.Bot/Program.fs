@@ -11,6 +11,7 @@ let private usage =
           "  batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--url <URL>]"
           "  sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>]"
           "  export --runs <DIR> --out <CSV>"
+          "  train --csv <CSV> --out <JSON>"
           "  oracle [--deck <DECK>] [--stake <STAKE>] [--keys k1,k2,...] [--url <URL>]" ]
     )
 
@@ -72,6 +73,13 @@ let private export (rest: string list) =
         0
     | _ ->
         eprintfn "usage: export --runs <DIR> --out <CSV>"
+        2
+
+let private train (rest: string list) =
+    match options rest with
+    | Some o when o.Count = 2 && o.ContainsKey "--csv" && o.ContainsKey "--out" -> WinChance.train o["--csv"] o["--out"]
+    | _ ->
+        eprintfn "usage: train --csv <CSV> --out <JSON>"
         2
 
 let private batch (rest: string list) =
@@ -146,6 +154,7 @@ let main argv =
     match List.ofArray argv with
     | "oracle" :: rest -> oracle rest
     | "export" :: rest -> export rest
+    | "train" :: rest -> train rest
     | "batch" :: rest -> batch rest
     | "sim" :: rest -> sim rest
     | _ ->
