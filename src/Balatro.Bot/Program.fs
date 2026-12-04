@@ -10,6 +10,7 @@ let private usage =
           "  run --deck <DECK> --stake <STAKE> --seed <SEED> [--net <PATH>] [--shop-net <PATH>] [--url <URL>]"
           "  batch --deck <DECK> --stake <STAKE> --count <N> [--prefix <P>] [--net <PATH>] [--shop-net <PATH>] [--url <URL>]"
           "  sim --count <N> [--from <K>] [--parallel <P>] [--fast] [--net <PATH>] [--shop-net <PATH>]"
+          "  export --runs <DIR> --out <CSV>"
           "  oracle [--deck <DECK>] [--stake <STAKE>] [--keys k1,k2,...] [--url <URL>]" ]
     )
 
@@ -61,6 +62,16 @@ let private oracle (rest: string list) =
             1
     | None ->
         eprintfn "usage: oracle [--deck <DECK>] [--stake <STAKE>] [--keys k1,k2,...] [--url <URL>]"
+        2
+
+let private export (rest: string list) =
+    match options rest with
+    | Some o when o.Count = 2 && o.ContainsKey "--runs" && o.ContainsKey "--out" ->
+        let rows, runs, skipped = Features.exportRuns o["--runs"] o["--out"]
+        printfn "exported %d rows from %d runs, skipped %d (unfinished, aborted, empty or unreadable)" rows runs skipped
+        0
+    | _ ->
+        eprintfn "usage: export --runs <DIR> --out <CSV>"
         2
 
 let private batch (rest: string list) =
@@ -134,6 +145,7 @@ let private sim (rest: string list) =
 let main argv =
     match List.ofArray argv with
     | "oracle" :: rest -> oracle rest
+    | "export" :: rest -> export rest
     | "batch" :: rest -> batch rest
     | "sim" :: rest -> sim rest
     | _ ->

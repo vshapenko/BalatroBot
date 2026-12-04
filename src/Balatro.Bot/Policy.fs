@@ -186,7 +186,7 @@ let private offerName offer =
 
 let shopSeed (g: Api.GameState) = (g.AnteNum * 100 + g.RoundNum) * 100
 
-let private shopBuild (g: Api.GameState) : Shop.Build =
+let shopBuild (g: Api.GameState) : Shop.Build =
     let situation = Mapping.situation g
 
     { Jokers = situation.Jokers

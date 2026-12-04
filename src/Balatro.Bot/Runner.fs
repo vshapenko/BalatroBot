@@ -1,5 +1,6 @@
 module Balatro.Bot.Runner
 
+open System
 open System.Collections.Generic
 open System.IO
 open System.Text.Json
@@ -124,6 +125,9 @@ let runOne
         File.AppendAllLines(Path.Combine(outDir, "trace.txt"), [ text ])
         printfn "%s" text
 
+    let appendJson (json: string) =
+        File.AppendAllLines(Path.Combine(outDir, "trace.jsonl"), [ json ])
+
     let finish outcome (g: Api.GameState) plays discards exact purchases sales rerolls packs =
         emit (JsonSerializer.Serialize {| kind = "result"; outcome = outcomeText outcome |}) ("outcome: " + outcomeText outcome)
 
@@ -150,6 +154,16 @@ let runOne
             finish (Aborted(sprintf "%d decisions made" maxDecisions)) g plays discards exact purchases sales rerolls packs
         else
             try
+                if g.State = Api.State.BlindSelect then
+                    // a failed summary only drops its line, never the run
+                    try
+                        let values = Features.ofState g
+
+                        if values |> List.forall Double.IsFinite then
+                            appendJson (JsonSerializer.Serialize {| kind = "features"; seq = seq; names = Features.names; values = values |})
+                    with _ ->
+                        ()
+
                 let action, decision = Policy.decideWith net seq g
                 emit (Decision.toJson decision) (Decision.toText decision)
 

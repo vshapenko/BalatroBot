@@ -32,6 +32,7 @@
     <Compile Include="SimContentTests.fs" />
     <Compile Include="SimJokersTests.fs" />
     <Compile Include="SimTests.fs" />
+    <Compile Include="FeaturesTests.fs" />
     <Content Include="../../fixtures/**" Link="fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../nn/playnet.json" Link="nn/playnet.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
